@@ -7,6 +7,7 @@ import {
   type OnlineRoomMode,
   type OnlineRoomState,
   type PublicRoomSummary,
+  type SignalingState,
 } from '../game/onlineClient';
 import type { ArenaBackdrop, Difficulty, PlayerProfile } from '../game/types';
 
@@ -47,6 +48,8 @@ export function OnlineRoomView({
   const [loadingRooms, setLoadingRooms] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [signalingState, setSignalingState] = useState<SignalingState>(onlineClient.signalingState);
+  const [joining, setJoining] = useState(false);
 
   const loadRooms = useCallback(async () => {
     setLoadingRooms(true);
@@ -57,10 +60,22 @@ export function OnlineRoomView({
 
   useEffect(() => {
     onlineClient.connect();
-    loadRooms();
-    const timer = window.setInterval(loadRooms, 6000);
-    return () => clearInterval(timer);
-  }, [loadRooms]);
+    const unsubRooms = onlineClient.subscribePublicRooms((list) => {
+      setPublicRooms(list);
+    });
+    const unsub = onlineClient.subscribe({
+      onSignalingChange: (st) => {
+        setSignalingState(st);
+        if (st === 'error' || st === 'idle') setJoining(false);
+      },
+      onRoomState: () => setJoining(false),
+      onError: () => setJoining(false),
+    });
+    return () => {
+      unsubRooms();
+      unsub();
+    };
+  }, []);
 
   const handleCreate = () => {
     onClearError();
@@ -81,6 +96,7 @@ export function OnlineRoomView({
     const code = (codeOverride ?? joinCode).trim();
     if (!code) return;
     onClearError();
+    setJoining(true);
     onlineClient.joinRoom({
       code,
       name: profile.callsign,
@@ -128,6 +144,36 @@ export function OnlineRoomView({
             <p className="mt-1 text-sm text-slate-400">
               {humanCount} ta o'yinchi · {botCount} ta bot · Jami {room.participants.length}/{room.maxPlayers}
             </p>
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+              {signalingState === 'ready' ? (
+                <span className="inline-flex items-center gap-1.5 text-emerald-300 font-medium">
+                  <Wifi className="h-3.5 w-3.5" />
+                  <span>Tezkor onlayn ulanish faol</span>
+                </span>
+              ) : signalingState === 'connecting' ? (
+                <span className="inline-flex items-center gap-1.5 text-amber-300 font-medium">
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  <span>Serverga ulanmoqda...</span>
+                </span>
+              ) : signalingState === 'error' ? (
+                <span className="inline-flex items-center gap-2 text-rose-300 font-medium">
+                  <WifiOff className="h-3.5 w-3.5" />
+                  <span>Ulanish uzildi</span>
+                  {isHost && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClearError();
+                        onlineClient.retryHostSignaling();
+                      }}
+                      className="rounded border border-rose-400/50 px-2 py-0.5 text-[11px] font-semibold text-rose-100 hover:bg-rose-500/20 cursor-pointer"
+                    >
+                      Qayta ulash
+                    </button>
+                  )}
+                </span>
+              ) : null}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -157,6 +203,19 @@ export function OnlineRoomView({
             </button>
           </div>
         </div>
+
+        {errorMsg && (
+          <div className="rounded-lg border border-rose-400/50 bg-rose-500/15 px-4 py-3 text-sm text-rose-200 flex items-center justify-between gap-4">
+            <span>{errorMsg}</span>
+            <button
+              type="button"
+              onClick={onClearError}
+              className="text-xs font-semibold text-rose-100 underline cursor-pointer"
+            >
+              Yopish
+            </button>
+          </div>
+        )}
 
         {/* Arena backdrop & host settings */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 rounded-xl border border-white/10 bg-[#101923] p-5">
@@ -347,14 +406,14 @@ export function OnlineRoomView({
         </div>
 
         <div className="flex items-center gap-2 text-xs text-slate-300">
-          {connected ? (
+          {signalingState === 'ready' ? (
             <>
               <Wifi className="h-4 w-4 text-emerald-400" />
               <span>Serverga ulangan</span>
             </>
           ) : (
             <>
-              <WifiOff className="h-4 w-4 text-amber-400" />
+              <RefreshCw className="h-4 w-4 text-amber-400 animate-spin" />
               <span>Ulanmoqda...</span>
             </>
           )}
@@ -481,13 +540,8 @@ export function OnlineRoomView({
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
-              disabled={!connected}
               onClick={handleCreate}
-              className={`flex flex-1 items-center justify-center gap-2 rounded-md px-5 py-3 text-sm font-bold transition-colors ${
-                connected
-                  ? 'bg-sky-400 text-slate-950 hover:bg-sky-300 cursor-pointer'
-                  : 'bg-white/10 text-slate-500 cursor-not-allowed'
-              }`}
+              className="flex flex-1 items-center justify-center gap-2 rounded-md bg-sky-400 px-5 py-3 text-sm font-bold text-slate-950 hover:bg-sky-300 transition-colors cursor-pointer"
             >
               <Users className="h-4 w-4" />
               <span>Onlayn xona yaratish</span>
@@ -526,14 +580,14 @@ export function OnlineRoomView({
               />
               <button
                 type="submit"
-                disabled={!connected || !joinCode.trim()}
+                disabled={joining || !joinCode.trim()}
                 className={`h-11 rounded-md px-5 text-sm font-bold whitespace-nowrap transition-colors ${
-                  connected && joinCode.trim()
+                  !joining && joinCode.trim()
                     ? 'bg-emerald-400 text-slate-950 hover:bg-emerald-300 cursor-pointer'
                     : 'bg-white/10 text-slate-500 cursor-not-allowed'
                 }`}
               >
-                Kirish
+                {joining ? 'Ulanmoqda...' : 'Kirish'}
               </button>
             </form>
           </div>
@@ -553,7 +607,7 @@ export function OnlineRoomView({
 
             {publicRooms.length === 0 ? (
               <p className="mt-3 text-xs text-slate-500">
-                Hozircha ochiq xonalar yo'q. Birinchi bo'lib xona yarating va havolani do'stlaringizga yuboring.
+                Hozircha ochiq xonalar yo'q. Xona yarating — u Vercel va barcha telefonlarda darhol shu ro'yxatda ko'rinadi.
               </p>
             ) : (
               <div className="mt-3 space-y-2 max-h-48 overflow-y-auto">

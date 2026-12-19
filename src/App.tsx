@@ -156,6 +156,10 @@ export default function App() {
       onWelcome: (id) => setOnlineClientId(id),
       onConnectionChange: (ok) => setOnlineConnected(ok),
       onError: (msg) => setOnlineError(msg),
+      onRoomLeft: () => {
+        setOnlineRoom(null);
+        setInOnlineMatch(false);
+      },
       onRoomState: (r) => {
         setOnlineRoom(r);
         if (r.phase === 'playing') {
