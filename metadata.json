@@ -1,0 +1,6 @@
+{
+  "name": "Light Wars AR",
+  "description": "Smartfon kamerasi va simulyatsiya arenasi orqali o'ynaladigan taktik AR laser tag party o'yini.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
