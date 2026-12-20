@@ -6,7 +6,10 @@ import {
   Flashlight,
   Lock,
   LogOut,
+  Maximize2,
+  Minimize2,
   Palette,
+  Plus,
   RefreshCw,
   Shield,
   Snowflake,
@@ -16,6 +19,7 @@ import {
   VolumeX,
   X,
   Zap,
+  ZoomIn,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { soundEngine } from '../game/audio';
@@ -72,9 +76,9 @@ export function RealCameraArena({
   const [cameraStatus, setCameraStatus] = useState<'loading' | 'live' | 'error'>('loading');
   const [cameraError, setCameraError] = useState<string | null>(null);
 
-  // Per-room calibrated shirt/vest colors (overrides server default vest hex locally)
-  const [customColorMap, setCustomColorMap] = useState<Record<string, string>>({});
-  const [tolerance, setTolerance] = useState<number>(0.68); // 0.35 strict .. 1.0 wide
+  // Per-room multi-sample calibrated colors (up to 3 samples per player: front, back, shadow)
+  const [customColorMap, setCustomColorMap] = useState<Record<string, string[]>>({});
+  const [tolerance, setTolerance] = useState<number>(0.72); // 0.35 strict .. 1.0 wide
   const [showCalibrator, setShowCalibrator] = useState(false);
   const [showMyMarker, setShowMyMarker] = useState(false);
   const [selectedCalibPlayer, setSelectedCalibPlayer] = useState<string>('');
@@ -83,6 +87,10 @@ export function RealCameraArena({
   const [stealthMode, setStealthMode] = useState(false);
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [zoom, setZoom] = useState<1 | 1.5 | 2>(1);
+  // Enabled by default so budget, noisy, or slightly blurry phone cameras lock accurately right away
+  const [blurryMode, setBlurryMode] = useState(true);
 
   const [vision, setVision] = useState<VisionLockResult>({
     target: null,
@@ -114,6 +122,11 @@ export function RealCameraArena({
   const rapidCoolUntilRef = useRef(0);
   const prevLockIdRef = useRef<string | null>(null);
   const prevSpotIdRef = useRef<string | null>(null);
+  const lastValidLockRef = useRef<{ result: VisionLockResult; atMs: number } | null>(null);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const blurryModeRef = useRef(blurryMode);
+  blurryModeRef.current = blurryMode;
   const cameraStatusRef = useRef(cameraStatus);
   cameraStatusRef.current = cameraStatus;
   const stealthModeRef = useRef(stealthMode);
@@ -136,19 +149,23 @@ export function RealCameraArena({
   );
 
   // Build live calibrated targets list ONLY from alive connected phones in this room
+  // Supports up to 3 samples per player (front / back / shadow) for accurate 360-degree shots!
   const calibratedTargets: CalibratedTarget[] = useMemo(() => {
     return connectedEnemies
       .filter((p) => p.alive)
       .map((p) => {
-        const hex = customColorMap[p.id] ?? p.vestColorHex ?? '#F43F5E';
-        const rgb = hexToRgb(hex);
+        const saved = customColorMap[p.id];
+        const hexList = saved && saved.length > 0 ? saved : [p.vestColorHex ?? '#F43F5E'];
+        const primaryHex = hexList[0];
+        const primaryRgb = hexToRgb(primaryHex);
         return {
           playerId: p.id,
           name: p.name,
           team: p.team,
-          colorHex: hex,
-          rgb,
-          hsv: rgbToHsv(rgb),
+          colorHex: primaryHex,
+          rgb: primaryRgb,
+          hsv: rgbToHsv(primaryRgb),
+          samples: hexList.map((h) => hexToRgb(h)),
           isFriendly: room.mode === 'team' && me?.team === p.team,
         };
       });
@@ -204,14 +221,30 @@ export function RealCameraArena({
     }
     try {
       stopCamera();
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: 'environment' },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
-        audio: false,
-      });
+      let stream: MediaStream;
+      try {
+        // Balanced resolution: faster autofocus, brighter exposure, and smoother FPS on budget phones
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 960, max: 1280 },
+            height: { ideal: 540, max: 720 },
+          },
+          audio: false,
+        });
+      } catch {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'environment' },
+            audio: false,
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          });
+        }
+      }
       streamRef.current = stream;
       const track = stream.getVideoTracks()[0];
       if (track && typeof track.getCapabilities === 'function') {
@@ -262,14 +295,63 @@ export function RealCameraArena({
     };
   }, []);
 
-  // Real-time computer vision loop (~15 Hz) sampling live camera crosshair & doorway spotter
+  // Track fullscreen state (supports standard & Safari webkit fullscreen)
   useEffect(() => {
+    const syncFs = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', syncFs);
+    document.addEventListener('webkitfullscreenchange', syncFs);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFs);
+      document.removeEventListener('webkitfullscreenchange', syncFs);
+    };
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void>;
+    };
+    const el = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void>;
+    };
+    try {
+      if (document.fullscreenElement || doc.webkitFullscreenElement) {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
+      } else {
+        if (el.requestFullscreen) await el.requestFullscreen();
+        else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
+      }
+    } catch {
+      // Fullscreen rejected by browser (e.g. iOS Safari without PWA)
+    }
+  }, []);
+
+  // Real-time computer vision loop sampling live camera crosshair & doorway spotter
+  useEffect(() => {
+    const intervalMs = blurryMode ? 80 : 68;
     const timer = window.setInterval(() => {
       const video = videoRef.current;
       const canvas = samplerCanvasRef.current;
       if (!video || !canvas) return;
-      const result = detectConnectedTargetInFrame(video, canvas, targetsRef.current, tolerance, 54);
+      const minConf = blurryMode ? 42 : 52;
+      const result = detectConnectedTargetInFrame(
+        video,
+        canvas,
+        targetsRef.current,
+        tolerance,
+        minConf,
+        zoomRef.current,
+        blurryMode
+      );
       setVision(result);
+
+      if (result.target && !result.target.isFriendly) {
+        lastValidLockRef.current = { result, atMs: Date.now() };
+      }
 
       const newId = result.target?.playerId ?? null;
       if (newId && newId !== prevLockIdRef.current) {
@@ -285,9 +367,9 @@ export function RealCameraArena({
         vibrate(12);
       }
       prevSpotIdRef.current = spotId;
-    }, 68);
+    }, intervalMs);
     return () => clearInterval(timer);
-  }, [tolerance]);
+  }, [tolerance, blurryMode]);
 
   // Heat cooldown & kill feed pruning loop
   useEffect(() => {
@@ -379,11 +461,22 @@ export function RealCameraArena({
       return;
     }
 
-    const locked = visionRef.current;
-    if (!locked.target || locked.target.isFriendly) {
+    // Use live lock OR sticky lock buffer (420ms for blurry/hunting lenses, 280ms crisp)
+    const nowMs = Date.now();
+    const holdMs = blurryModeRef.current ? 420 : 280;
+    const recentLock =
+      lastValidLockRef.current && nowMs - lastValidLockRef.current.atMs <= holdMs
+        ? lastValidLockRef.current.result
+        : null;
+    const locked =
+      visionRef.current.target && !visionRef.current.target.isFriendly
+        ? visionRef.current
+        : recentLock;
+
+    if (!locked || !locked.target || locked.target.isFriendly) {
       vibrate(10);
-      if (locked.spotted) {
-        pushFeed(`${locked.spotted.target.name} chetda — nishon markaziga oling`, 'miss');
+      if (visionRef.current.spotted) {
+        pushFeed(`${visionRef.current.spotted.target.name} chetda — nishon markaziga oling`, 'miss');
       } else {
         pushFeed("Raqib ko'rinmayapti — otish qulflangan", 'miss');
       }
@@ -446,11 +539,32 @@ export function RealCameraArena({
   const handleSaveCalibratedColor = () => {
     if (!selectedCalibPlayer) return;
     const hex = vision.sampledHex.toUpperCase();
-    setCustomColorMap((prev) => ({ ...prev, [selectedCalibPlayer]: hex }));
+    setCustomColorMap((prev) => {
+      const existing = prev[selectedCalibPlayer] ?? [];
+      if (existing.includes(hex)) return prev;
+      const next = [...existing, hex].slice(-3); // Keep up to 3 samples (front / back / shadow)
+      return { ...prev, [selectedCalibPlayer]: next };
+    });
     const targetName = connectedEnemies.find((p) => p.id === selectedCalibPlayer)?.name ?? "Do'st";
-    setCalibSavedFlash(`${targetName} rangi saqlandi (${hex})`);
+    setCalibSavedFlash(`${targetName} uchun rang qo'shildi (${hex})`);
     soundEngine.playCooldown();
     window.setTimeout(() => setCalibSavedFlash(null), 2200);
+  };
+
+  const handleRemoveCalibratedColor = (playerId: string, hex: string) => {
+    setCustomColorMap((prev) => {
+      const list = (prev[playerId] ?? []).filter((c) => c !== hex);
+      if (list.length === 0) {
+        const copy = { ...prev };
+        delete copy[playerId];
+        return copy;
+      }
+      return { ...prev, [playerId]: list };
+    });
+  };
+
+  const cycleZoom = () => {
+    setZoom((z) => (z === 1 ? 1.5 : z === 1.5 ? 2 : 1));
   };
 
   const myHp = me?.hp ?? 100;
@@ -461,18 +575,19 @@ export function RealCameraArena({
   const visorHex = VISOR_THEMES[profile.visorColor].hex;
 
   return (
-    <div className="relative h-screen w-full overflow-hidden bg-[#060B11] select-none touch-none">
+    <div className="relative h-[100dvh] w-full overflow-hidden bg-[#060B11] select-none touch-none">
       {/* Offscreen canvas for real-time HSV pixel sampling */}
       <canvas ref={samplerCanvasRef} className="hidden" aria-hidden="true" />
 
-      {/* Live Rear Camera Feed */}
+      {/* Live Rear Camera Feed (with synchronized digital precision zoom) */}
       <video
         ref={videoRef}
         autoPlay
         playsInline
         muted
         onClick={handleFire}
-        className="absolute inset-0 h-full w-full object-cover"
+        className="absolute inset-0 h-full w-full object-cover transition-transform duration-150 origin-center"
+        style={{ transform: zoom > 1 ? `scale(${zoom})` : 'scale(1)' }}
       />
 
       {/* Camera loading / error state */}
@@ -728,7 +843,7 @@ export function RealCameraArena({
           {connectedEnemies.length > 0 && (
             <div className="flex flex-wrap gap-1">
               {connectedEnemies.map((enemy) => {
-                const hex = customColorMap[enemy.id] ?? enemy.vestColorHex;
+                const hex = customColorMap[enemy.id]?.[0] ?? enemy.vestColorHex;
                 return (
                   <div
                     key={enemy.id}
@@ -790,8 +905,21 @@ export function RealCameraArena({
           </span>
         </div>
 
-        {/* Right: Stealth Ambush, Torch, Calibrate, My Marker, Sound, Leave */}
+        {/* Right: Fullscreen, Stealth Ambush, Torch, Calibrate, My Marker, Sound, Leave */}
         <div className="pointer-events-auto flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            title={isFullscreen ? "To'liq ekrandan chiqish" : "To'liq ekran"}
+            className={`flex h-10 w-10 items-center justify-center rounded-xl border backdrop-blur-md cursor-pointer ${
+              isFullscreen
+                ? 'border-sky-400/70 bg-sky-400/20 text-sky-300'
+                : 'border-white/15 bg-slate-950/82 text-slate-200'
+            }`}
+          >
+            {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+          </button>
+
           <button
             type="button"
             onClick={() => setStealthMode((s) => !s)}
@@ -823,8 +951,8 @@ export function RealCameraArena({
           <button
             type="button"
             onClick={() => setShowCalibrator(true)}
-            title="Do'st kiyimini kalibrlash"
-            className="flex h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-slate-950/82 px-3 text-xs font-semibold text-white backdrop-blur-md cursor-pointer"
+            title="Do'st kiyimini kalibrlash (oldi/orqa)"
+            className="flex h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-slate-950/82 px-2.5 sm:px-3 text-xs font-semibold text-white backdrop-blur-md cursor-pointer"
           >
             <Palette className="h-4 w-4 text-amber-300" />
             <span className="hidden sm:inline">Kalibrlash</span>
@@ -834,7 +962,7 @@ export function RealCameraArena({
             type="button"
             onClick={() => setShowMyMarker(true)}
             title="Mening rangli nishonim"
-            className="flex h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-slate-950/82 px-3 text-xs font-semibold text-white backdrop-blur-md cursor-pointer"
+            className="flex h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-slate-950/82 px-2.5 sm:px-3 text-xs font-semibold text-white backdrop-blur-md cursor-pointer"
           >
             <Target className="h-4 w-4" style={{ color: me?.vestColorHex ?? '#38bdf8' }} />
             <span className="hidden sm:inline">Nishonim</span>
@@ -843,7 +971,7 @@ export function RealCameraArena({
           <button
             type="button"
             onClick={onToggleSound}
-            className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-slate-950/82 text-slate-200 backdrop-blur-md cursor-pointer"
+            className="hidden sm:flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-slate-950/82 text-slate-200 backdrop-blur-md cursor-pointer"
           >
             {profile.soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
           </button>
@@ -939,32 +1067,49 @@ export function RealCameraArena({
             })}
           </div>
 
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              handleFire();
-            }}
-            className={`flex h-20 w-20 flex-col items-center justify-center rounded-full border-4 font-display text-sm font-extrabold tracking-wide shadow-2xl transition-all cursor-pointer ${
-              overheated
-                ? 'border-rose-400 bg-rose-500/35 text-rose-100'
-                : isLocked && cameraStatus === 'live'
-                ? 'border-white bg-rose-500 text-white active:scale-90'
-                : 'border-white/20 bg-slate-950/80 text-slate-400 active:scale-95'
-            }`}
-          >
-            {isLocked && cameraStatus === 'live' && !overheated ? (
-              <>
-                <Zap className="h-5 w-5" />
-                <span>OTISH</span>
-              </>
-            ) : (
-              <>
-                <Lock className="h-5 w-5" />
-                <span>{overheated ? 'QIZIDI' : 'QULF'}</span>
-              </>
-            )}
-          </button>
+          <div className="flex flex-col items-end gap-2">
+            {/* Precision zoom toggle for long-room / back-shot aiming */}
+            <button
+              type="button"
+              onClick={cycleZoom}
+              title="Yaqinlashtirish (aniq nishon)"
+              className={`flex h-9 items-center gap-1 rounded-full border px-3 font-mono text-xs font-bold backdrop-blur-md cursor-pointer ${
+                zoom > 1
+                  ? 'border-sky-400 bg-sky-400/25 text-sky-200'
+                  : 'border-white/20 bg-slate-950/80 text-slate-200'
+              }`}
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+              <span>{zoom}×</span>
+            </button>
+
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                handleFire();
+              }}
+              className={`flex h-20 w-20 flex-col items-center justify-center rounded-full border-4 font-display text-sm font-extrabold tracking-wide shadow-2xl transition-all cursor-pointer ${
+                overheated
+                  ? 'border-rose-400 bg-rose-500/35 text-rose-100'
+                  : isLocked && cameraStatus === 'live'
+                  ? 'border-white bg-rose-500 text-white active:scale-90'
+                  : 'border-white/20 bg-slate-950/80 text-slate-400 active:scale-95'
+              }`}
+            >
+              {isLocked && cameraStatus === 'live' && !overheated ? (
+                <>
+                  <Zap className="h-5 w-5" />
+                  <span>OTISH</span>
+                </>
+              ) : (
+                <>
+                  <Lock className="h-5 w-5" />
+                  <span>{overheated ? 'QIZIDI' : 'QULF'}</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -986,7 +1131,7 @@ export function RealCameraArena({
             </div>
 
             <p className="text-xs leading-relaxed text-slate-400">
-              Kamerani do'stingizning ko'ylagi yoki kurtkasiga qarating, uni ro'yxatdan tanlang va rangni saqlang. Shundan so'ng telefon faqat shu rangdagi ulangan do'stni nishonga oladi.
+              Do'stingizning <span className="text-slate-200 font-semibold">oldi, orqasi (kurtka/ko'ylak)</span> yoki soyadagi qismidan 1–3 ta rang qo'shing — raqib orqaga qarab turgan bo'lsa ham, orqadan kelib otganingizda ham kamera uni aniq taniydi.
             </p>
 
             {/* Live sampled color preview */}
@@ -1007,9 +1152,10 @@ export function RealCameraArena({
                 type="button"
                 disabled={!selectedCalibPlayer}
                 onClick={handleSaveCalibratedColor}
-                className="rounded-lg bg-sky-400 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-sky-300 disabled:opacity-40 cursor-pointer"
+                className="flex items-center gap-1 rounded-lg bg-sky-400 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-sky-300 disabled:opacity-40 cursor-pointer"
               >
-                Saqlash
+                <Plus className="h-3.5 w-3.5" />
+                <span>Qo'shish</span>
               </button>
             </div>
 
@@ -1020,43 +1166,91 @@ export function RealCameraArena({
               </div>
             )}
 
-            {/* Connected players selector */}
+            {/* Connected players selector with up to 3 color samples each */}
             <div className="space-y-2">
-              <p className="text-xs font-medium text-slate-400">Ulangan o'yinchilar</p>
+              <p className="text-xs font-medium text-slate-400">
+                Ulangan o'yinchilar (har biriga 3 tagacha rang: oldi / orqa / soya)
+              </p>
               {connectedEnemies.length === 0 ? (
                 <p className="text-xs text-amber-200">
                   Hozircha xonada boshqa ulangan telefon yo'q. Kodni yuboring: {room.code}
                 </p>
               ) : (
-                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                <div className="space-y-2 max-h-44 overflow-y-auto">
                   {connectedEnemies.map((p) => {
-                    const hex = customColorMap[p.id] ?? p.vestColorHex;
+                    const samples = customColorMap[p.id] ?? [];
                     const active = selectedCalibPlayer === p.id;
                     return (
-                      <button
+                      <div
                         key={p.id}
-                        type="button"
                         onClick={() => setSelectedCalibPlayer(p.id)}
-                        className={`flex w-full items-center justify-between rounded-xl border px-3 py-2.5 text-sm cursor-pointer ${
+                        className={`rounded-xl border px-3 py-2.5 text-sm cursor-pointer ${
                           active
                             ? 'border-sky-400 bg-sky-400/10 text-white'
                             : 'border-white/10 bg-slate-950/60 text-slate-300'
                         }`}
                       >
-                        <span className="font-semibold">{p.name}</span>
-                        <span className="flex items-center gap-2 text-xs font-mono">
-                          <span
-                            className="h-4 w-4 rounded-full border border-white/25"
-                            style={{ backgroundColor: hex }}
-                          />
-                          {customColorMap[p.id] ? 'Kalibrlangan' : p.vestColorName}
-                        </span>
-                      </button>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold">{p.name}</span>
+                          <span className="text-[11px] font-mono text-slate-400">
+                            {samples.length > 0 ? `${samples.length}/3 rang` : p.vestColorName}
+                          </span>
+                        </div>
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          {samples.length === 0 ? (
+                            <span
+                              className="inline-flex items-center gap-1.5 rounded-md border border-white/15 bg-slate-900 px-2 py-0.5 text-[10px] font-mono"
+                            >
+                              <span
+                                className="h-3 w-3 rounded-full border border-white/25"
+                                style={{ backgroundColor: p.vestColorHex }}
+                              />
+                              <span>Standart</span>
+                            </span>
+                          ) : (
+                            samples.map((hex, i) => (
+                              <button
+                                key={`${p.id}-${hex}`}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleRemoveCalibratedColor(p.id, hex);
+                                }}
+                                title="Rangni o'chirish"
+                                className="inline-flex items-center gap-1 rounded-md border border-white/20 bg-slate-900 px-2 py-0.5 text-[10px] font-mono text-slate-200 hover:border-rose-400 cursor-pointer"
+                              >
+                                <span
+                                  className="h-3 w-3 rounded-full border border-white/25"
+                                  style={{ backgroundColor: hex }}
+                                />
+                                <span>{i === 0 ? 'Oldi' : i === 1 ? 'Orqa' : 'Soya'}</span>
+                                <X className="h-2.5 w-2.5 text-slate-400" />
+                              </button>
+                            ))
+                          )}
+                        </div>
+                      </div>
                     );
                   })}
                 </div>
               )}
             </div>
+
+            {/* Blurry / budget camera mode toggle */}
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-950 px-3.5 py-2.5 text-xs cursor-pointer">
+              <div>
+                <p className="font-semibold text-white">Xira / oddiy kamera rejimi</p>
+                <p className="text-[11px] text-slate-400">
+                  Kamera xira, shovqinli yoki qorong'i bo'lsa ham nishonni barqaror ushlaydi
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={blurryMode}
+                onChange={(e) => setBlurryMode(e.target.checked)}
+                className="h-4 w-4 accent-sky-400 shrink-0"
+              />
+            </label>
 
             {/* Tolerance slider for indoor/office lighting */}
             <div>

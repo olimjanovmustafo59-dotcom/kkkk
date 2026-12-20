@@ -626,7 +626,7 @@ export function OnlineArArena({
   const formatTime = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
   return (
-    <div className="relative h-screen w-full overflow-hidden bg-[#060B11] select-none touch-none">
+    <div className="relative h-[100dvh] w-full overflow-hidden bg-[#060B11] select-none touch-none">
       {activeBackdrop === 'camera' && (
         <video ref={videoRef} autoPlay playsInline muted className="absolute inset-0 h-full w-full object-cover" />
       )}

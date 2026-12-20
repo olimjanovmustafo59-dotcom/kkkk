@@ -1449,7 +1449,7 @@ export function ArArena({
   return (
     <div
       ref={containerRef}
-      className="relative h-screen w-full overflow-hidden bg-[#060B11] select-none touch-none"
+      className="relative h-[100dvh] w-full overflow-hidden bg-[#060B11] select-none touch-none"
     >
       {/* AR Backdrop Layer: Live camera OR parallax photographic arena */}
       {hud.activeBackdrop === 'camera' && (

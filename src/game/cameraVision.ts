@@ -17,6 +17,7 @@ export interface CalibratedTarget {
   colorHex: string;
   rgb: RgbColor;
   hsv: HsvColor;
+  samples?: RgbColor[]; // up to 3 samples: front, back, shadow for 360-degree recognition
   isFriendly: boolean;
 }
 
@@ -85,39 +86,63 @@ export function rgbToHsv({ r, g, b }: RgbColor): HsvColor {
  * Handles shadows/brightness shifts gracefully via HSV hue priority while still
  * supporting dark/white/gray shirts when saturation is low.
  */
-export function computeColorMatchScore(sampled: RgbColor, target: RgbColor, tolerance: number): number {
+export function computeColorMatchScore(
+  sampled: RgbColor,
+  target: RgbColor,
+  tolerance: number,
+  blurryMode = false
+): number {
   const sh = rgbToHsv(sampled);
   const th = rgbToHsv(target);
+  const effTol = blurryMode ? Math.min(1.25, tolerance + 0.22) : tolerance;
 
   // If both are near-achromatic (white, gray, black shirt calibrated directly)
-  if (th.s < 0.2) {
+  if (th.s < (blurryMode ? 0.26 : 0.2)) {
     const rgbDist = Math.hypot(sampled.r - target.r, sampled.g - target.g, sampled.b - target.b);
-    const satPenalty = sh.s * 140;
-    const maxAllowed = 65 + tolerance * 58;
+    const satPenalty = sh.s * (blurryMode ? 95 : 140);
+    const maxAllowed = (blurryMode ? 82 : 65) + effTol * 58;
     const total = rgbDist + satPenalty;
     if (total >= maxAllowed) return 0;
     return Math.max(0, Math.min(100, Math.round((1 - total / maxAllowed) * 100)));
   }
 
-  // Chromatic color match (vest/marker or colored shirt/jacket)
+  // Chromatic color match (vest/marker or colored shirt/jacket front & back)
   let hueDiff = Math.abs(sh.h - th.h);
   if (hueDiff > 180) hueDiff = 360 - hueDiff;
 
-  const maxHue = 22 + tolerance * 24;
+  const maxHue = (blurryMode ? 28 : 22) + effTol * 24;
   if (hueDiff > maxHue) return 0;
 
   const satDiff = Math.abs(sh.s - th.s);
   const valDiff = Math.abs(sh.v - th.v);
 
-  // Require at least modest saturation when hunting a colored target
-  if (sh.s < 0.16 && th.s > 0.35) return 0;
+  // Relax saturation & brightness floors for blurry, washed-out, or noisy lenses
+  if (sh.v < (blurryMode ? 0.05 : 0.08) && th.v > 0.25) return 0;
+  if (sh.s < (blurryMode ? 0.08 : 0.14) && th.s > 0.35) return 0;
 
   const hueScore = 1 - hueDiff / maxHue;
-  const satScore = Math.max(0, 1 - satDiff * 1.15);
-  const valScore = Math.max(0, 1 - valDiff * 0.8);
+  const satScore = Math.max(0, 1 - satDiff * (blurryMode ? 0.72 : 1.05));
+  const valScore = Math.max(0, 1 - valDiff * (blurryMode ? 0.26 : 0.42));
 
-  const combined = hueScore * 0.6 + satScore * 0.24 + valScore * 0.16;
+  const combined = blurryMode
+    ? hueScore * 0.68 + satScore * 0.2 + valScore * 0.12
+    : hueScore * 0.62 + satScore * 0.24 + valScore * 0.14;
   return Math.max(0, Math.min(100, Math.round(combined * 100)));
+}
+
+function computeBestTargetScore(
+  sampled: RgbColor,
+  target: CalibratedTarget,
+  tolerance: number,
+  blurryMode = false
+): number {
+  const list = target.samples && target.samples.length > 0 ? target.samples : [target.rgb];
+  let best = 0;
+  for (const s of list) {
+    const score = computeColorMatchScore(sampled, s, tolerance, blurryMode);
+    if (score > best) best = score;
+  }
+  return best;
 }
 
 /**
@@ -199,7 +224,9 @@ export function detectConnectedTargetInFrame(
   samplerCanvas: HTMLCanvasElement,
   targets: CalibratedTarget[],
   tolerance: number, // 0.35 strict .. 1.0 forgiving
-  minConfidence = 54
+  minConfidence = 52,
+  zoomFactor = 1,
+  blurryMode = false
 ): VisionLockResult {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
@@ -230,10 +257,22 @@ export function detectConnectedTargetInFrame(
   const ctx = samplerCanvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return empty;
 
-  ctx.drawImage(video, 0, 0, sw, sh);
+  // Match CSS digital zoom by sampling the zoomed center crop of the video frame
+  const z = Math.max(1, Math.min(3, zoomFactor));
+  if (z > 1.01) {
+    const cropW = vw / z;
+    const cropH = vh / z;
+    const sx = (vw - cropW) * 0.5;
+    const sy = (vh - cropH) * 0.5;
+    ctx.drawImage(video, sx, sy, cropW, cropH, 0, 0, sw, sh);
+  } else {
+    ctx.drawImage(video, 0, 0, sw, sh);
+  }
 
-  // Sample exact crosshair center first (tight crit patch)
-  const centerRgb = samplePatch(ctx, sw * 0.5, sh * 0.5, 5, sw, sh);
+  // Sample exact crosshair center (larger patch averages out noise on blurry/budget cameras)
+  const centerHalf = blurryMode ? 7 : 5;
+  const ringHalf = blurryMode ? 5 : 4;
+  const centerRgb = samplePatch(ctx, sw * 0.5, sh * 0.5, centerHalf, sw, sh);
   const centerHsv = rgbToHsv(centerRgb);
   const sampledHex = rgbToHex(centerRgb);
 
@@ -269,15 +308,15 @@ export function detectConnectedTargetInFrame(
   for (const [ox, oy, isCenter] of offsets) {
     const px = sw * 0.5 + ox;
     const py = sh * 0.5 + oy;
-    const patchRgb = isCenter ? centerRgb : samplePatch(ctx, px, py, 4, sw, sh);
+    const patchRgb = isCenter ? centerRgb : samplePatch(ctx, px, py, ringHalf, sw, sh);
 
     for (const target of enemyTargets) {
-      const score = computeColorMatchScore(patchRgb, target.rgb, tolerance);
-      const weighted = isCenter ? score : score - 4;
+      const score = computeBestTargetScore(patchRgb, target, tolerance, blurryMode);
+      const weighted = isCenter ? score : score - (blurryMode ? 2 : 4);
       if (weighted > bestScore) {
         bestScore = weighted;
         bestTarget = target;
-        bestCrit = isCenter && score >= Math.max(70, minConfidence + 14);
+        bestCrit = isCenter && score >= Math.max(blurryMode ? 60 : 68, minConfidence + 14);
         bestX = px / sw;
         bestY = py / sh;
       }
@@ -314,9 +353,9 @@ export function detectConnectedTargetInFrame(
       // Skip exact center already checked above
       if (Math.abs(mapped.sx - 0.5) < 0.14 && Math.abs(mapped.sy - 0.5) < 0.14) continue;
 
-      const patchRgb = samplePatch(ctx, nx * sw, ny * sh, 4, sw, sh);
+      const patchRgb = samplePatch(ctx, nx * sw, ny * sh, ringHalf, sw, sh);
       for (const target of enemyTargets) {
-        const score = computeColorMatchScore(patchRgb, target.rgb, tolerance * 0.85);
+        const score = computeBestTargetScore(patchRgb, target, tolerance * 0.88, blurryMode);
         if (score >= spotBestScore) {
           spotBestScore = score;
           spotted = {
