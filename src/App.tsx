@@ -349,6 +349,47 @@ export default function App() {
     return true;
   }, [profile.lastDailyClaim]);
 
+  const openRealCameraRoom = useCallback(() => {
+    setRoomMode('online');
+    setActiveTab('room');
+  }, []);
+
+  const handleInstantCreateCameraRoom = useCallback(() => {
+    void requestAppFullscreen();
+    setOnlineError(null);
+    setRoomMode('online');
+    setActiveTab('room');
+    onlineClient.createRoom({
+      name: profile.callsign,
+      mode: 'ar-live',
+      difficulty: 'normal',
+      durationSec: 180,
+      fillBots: false,
+      isPublic: true,
+      weapon: profile.selectedWeapon,
+      weaponLevel: profile.weaponLevels[profile.selectedWeapon] ?? 1,
+      visorColor: profile.visorColor,
+    });
+  }, [profile]);
+
+  const handleQuickJoinRoom = useCallback(() => {
+    const code = quickJoinCode.trim().toUpperCase();
+    if (!code) {
+      openRealCameraRoom();
+      return;
+    }
+    setOnlineError(null);
+    setRoomMode('online');
+    setActiveTab('room');
+    onlineClient.joinRoom({
+      code,
+      name: profile.callsign,
+      weapon: profile.selectedWeapon,
+      weaponLevel: profile.weaponLevels[profile.selectedWeapon] ?? 1,
+      visorColor: profile.visorColor,
+    });
+  }, [openRealCameraRoom, profile, quickJoinCode]);
+
   // Active live online multiplayer match screen (real camera phone-vs-phone OR arena bots)
   if (inOnlineMatch && onlineRoom && onlineClientId) {
     if (onlineRoom.mode === 'ar-live') {
@@ -411,47 +452,6 @@ export default function App() {
 
   const totalCrates = Object.values(profile.crates).reduce((a, b) => a + b, 0);
   const activeWeapon = WEAPONS[profile.selectedWeapon];
-
-  const openRealCameraRoom = useCallback(() => {
-    setRoomMode('online');
-    setActiveTab('room');
-  }, []);
-
-  const handleInstantCreateCameraRoom = useCallback(() => {
-    void requestAppFullscreen();
-    setOnlineError(null);
-    setRoomMode('online');
-    setActiveTab('room');
-    onlineClient.createRoom({
-      name: profile.callsign,
-      mode: 'ar-live',
-      difficulty: 'normal',
-      durationSec: 180,
-      fillBots: false,
-      isPublic: true,
-      weapon: profile.selectedWeapon,
-      weaponLevel: profile.weaponLevels[profile.selectedWeapon] ?? 1,
-      visorColor: profile.visorColor,
-    });
-  }, [profile]);
-
-  const handleQuickJoinRoom = useCallback(() => {
-    const code = quickJoinCode.trim().toUpperCase();
-    if (!code) {
-      openRealCameraRoom();
-      return;
-    }
-    setOnlineError(null);
-    setRoomMode('online');
-    setActiveTab('room');
-    onlineClient.joinRoom({
-      code,
-      name: profile.callsign,
-      weapon: profile.selectedWeapon,
-      weaponLevel: profile.weaponLevels[profile.selectedWeapon] ?? 1,
-      visorColor: profile.visorColor,
-    });
-  }, [openRealCameraRoom, profile, quickJoinCode]);
 
   return (
     <div className="min-h-[100dvh] bg-[#0B1219] text-slate-100 flex flex-col">

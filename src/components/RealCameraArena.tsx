@@ -74,8 +74,9 @@ export function RealCameraArena({
   const samplerCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
-  const [cameraStatus, setCameraStatus] = useState<'loading' | 'live' | 'error'>('loading');
+  const [cameraStatus, setCameraStatus] = useState<'prompt' | 'loading' | 'live' | 'error'>('prompt');
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [permissionDenied, setPermissionDenied] = useState(false);
 
   // Per-room multi-sample calibrated colors (up to 3 samples per player: front, back, shadow)
   const [customColorMap, setCustomColorMap] = useState<Record<string, string[]>>({});
@@ -215,59 +216,141 @@ export function RealCameraArena({
   const startCamera = useCallback(async () => {
     setCameraStatus('loading');
     setCameraError(null);
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraStatus('error');
-      setCameraError("Brauzeringiz kameraga ruxsat bermadi. Chrome yoki Safari orqali HTTPS bilan oching.");
-      return;
-    }
-    try {
-      stopCamera();
-      let stream: MediaStream;
-      try {
-        // Balanced resolution: faster autofocus, brighter exposure, and smoother FPS on budget phones
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: 'environment' },
-            width: { ideal: 960, max: 1280 },
-            height: { ideal: 540, max: 720 },
-          },
-          audio: false,
-        });
-      } catch {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: 'environment' },
-            audio: false,
-          });
-        } catch {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: true,
-            audio: false,
-          });
-        }
-      }
-      streamRef.current = stream;
-      const track = stream.getVideoTracks()[0];
-      if (track && typeof track.getCapabilities === 'function') {
-        const caps = track.getCapabilities() as { torch?: boolean };
-        setTorchSupported(Boolean(caps.torch));
-      }
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => {});
-      }
-      setCameraStatus('live');
-    } catch {
+    setPermissionDenied(false);
+
+    if (!window.isSecureContext) {
       setCameraStatus('error');
       setCameraError(
-        "Kamera ruxsati berilmadi. Brauzer sozlamalaridan kameraga ruxsat bering va qayta urinib ko'ring."
+        "Kamera faqat HTTPS (xavfsiz ulanish) orqali ishlaydi. Saytni HTTPS manzilda oching."
       );
+      return;
     }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraStatus('error');
+      setCameraError(
+        "Bu brauzer kamerani qo'llab-quvvatlamaydi. Chrome yoki Safari orqali oching."
+      );
+      return;
+    }
+
+    stopCamera();
+
+    const constraintAttempts: MediaStreamConstraints[] = [
+      {
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 960, max: 1280 },
+          height: { ideal: 540, max: 720 },
+        },
+        audio: false,
+      },
+      {
+        video: { facingMode: 'environment' },
+        audio: false,
+      },
+      {
+        video: true,
+        audio: false,
+      },
+    ];
+
+    let stream: MediaStream | null = null;
+    let lastErrorName = '';
+
+    for (const constraints of constraintAttempts) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        break;
+      } catch (err) {
+        const name = err instanceof Error ? err.name : '';
+        lastErrorName = name;
+        // Stop immediately on permission denial or hardware busy — do NOT re-prompt 3 times
+        if (
+          name === 'NotAllowedError' ||
+          name === 'PermissionDeniedError' ||
+          name === 'SecurityError' ||
+          name === 'NotReadableError' ||
+          name === 'TrackStartError'
+        ) {
+          break;
+        }
+      }
+    }
+
+    if (!stream) {
+      setCameraStatus('error');
+      if (
+        lastErrorName === 'NotAllowedError' ||
+        lastErrorName === 'PermissionDeniedError' ||
+        lastErrorName === 'SecurityError'
+      ) {
+        setPermissionDenied(true);
+        setCameraError(
+          "Kameraga ruxsat bloklangan. Manzil satridagi qulf/sozlamalar belgisini bosing, «Kamera» uchun «Ruxsat berish» ni tanlang va sahifani yangilang."
+        );
+      } else if (lastErrorName === 'NotFoundError' || lastErrorName === 'DevicesNotFoundError') {
+        setCameraError("Telefoningizda kamera topilmadi.");
+      } else if (lastErrorName === 'NotReadableError' || lastErrorName === 'TrackStartError') {
+        setCameraError("Kamera boshqa ilovada band. Uni yopib qayta urinib ko'ring.");
+      } else {
+        setCameraError(
+          "Kamerani ochib bo'lmadi. Ruxsatni tekshirib qayta urinib ko'ring."
+        );
+      }
+      return;
+    }
+
+    streamRef.current = stream;
+    const track = stream.getVideoTracks()[0];
+    if (track && typeof track.getCapabilities === 'function') {
+      const caps = track.getCapabilities() as { torch?: boolean };
+      setTorchSupported(Boolean(caps.torch));
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = stream;
+      await videoRef.current.play().catch(() => {});
+    }
+    setCameraStatus('live');
   }, [stopCamera]);
 
   useEffect(() => {
-    startCamera();
-    return () => stopCamera();
+    let cancelled = false;
+
+    // Auto-start ONLY if camera permission was already granted; otherwise wait for user tap so browser shows permission dialog reliably
+    const checkPermission = async () => {
+      try {
+        if (navigator.permissions?.query) {
+          const status = await navigator.permissions.query({
+            name: 'camera' as PermissionName,
+          });
+          if (cancelled) return;
+          if (status.state === 'granted') {
+            void startCamera();
+            return;
+          }
+          if (status.state === 'denied') {
+            setPermissionDenied(true);
+            setCameraStatus('error');
+            setCameraError(
+              "Kameraga ruxsat bloklangan. Manzil satridagi qulf/sozlamalar belgisini bosing, «Kamera» uchun «Ruxsat berish» ni tanlang va qayta urining."
+            );
+            return;
+          }
+        }
+      } catch {
+        // Safari/older browsers do not support permissions.query('camera') — show tap button
+      }
+      if (!cancelled) {
+        setCameraStatus('prompt');
+      }
+    };
+
+    void checkPermission();
+    return () => {
+      cancelled = true;
+      stopCamera();
+    };
   }, [startCamera, stopCamera]);
 
   // Keep phone screen awake while hiding/ambushing in another room
@@ -558,25 +641,52 @@ export function RealCameraArena({
         style={{ transform: zoom > 1 ? `scale(${zoom})` : 'scale(1)' }}
       />
 
-      {/* Camera loading / error state */}
+      {/* Camera permission prompt / loading / error state */}
       {cameraStatus !== 'live' && (
         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#081018] p-6 text-center">
-          <Camera className="h-12 w-12 text-sky-400" />
-          <h2 className="mt-4 font-display text-3xl font-extrabold text-white">
-            {cameraStatus === 'loading' ? 'Kamera ochilmoqda...' : 'Kamera kerak'}
+          <div className="flex h-20 w-20 items-center justify-center rounded-3xl bg-sky-400/15 text-sky-400">
+            <Camera className="h-10 w-10" />
+          </div>
+          <h2 className="mt-5 font-display text-3xl font-extrabold text-white">
+            {cameraStatus === 'prompt'
+              ? 'Kameraga ruxsat bering'
+              : cameraStatus === 'loading'
+              ? 'Kamera ochilmoqda...'
+              : permissionDenied
+              ? 'Kamera ruxsati yopiq'
+              : 'Kamera ochilmadi'}
           </h2>
-          <p className="mt-2 max-w-sm text-sm text-slate-400">
-            {cameraError ??
-              "Haqiqiy uyda/ofisda ulangan do'stlaringizni ko'rish va otish uchun kamera ruxsatini tasdiqlang."}
+          <p className="mt-2 max-w-sm text-sm leading-relaxed text-slate-400">
+            {cameraStatus === 'prompt'
+              ? "Tugmani bosing — brauzer sizdan kamera ruxsatini so'raydi. Raqibni ko'rish va otish uchun ruxsat bering."
+              : cameraStatus === 'loading'
+              ? "Brauzer oynasida «Ruxsat berish» tugmasini bosing."
+              : cameraError ??
+                "Haqiqiy uyda/ofisda ulangan do'stlaringizni ko'rish va otish uchun kamera ruxsatini tasdiqlang."}
           </p>
-          <div className="mt-6 flex items-center gap-3">
+          <div className="mt-6 flex flex-col sm:flex-row items-center gap-3 w-full max-w-xs">
             <button
               type="button"
-              onClick={startCamera}
-              className="flex items-center gap-2 rounded-xl bg-sky-400 px-5 py-3 text-sm font-bold text-slate-950 cursor-pointer"
+              disabled={cameraStatus === 'loading'}
+              onClick={() => void startCamera()}
+              className="flex h-13 w-full items-center justify-center gap-2 rounded-2xl bg-sky-400 px-6 text-sm font-bold text-slate-950 hover:bg-sky-300 active:scale-[0.98] disabled:opacity-60 cursor-pointer"
             >
-              <RefreshCw className="h-4 w-4" />
-              <span>Qayta urinish</span>
+              {cameraStatus === 'loading' ? (
+                <>
+                  <RefreshCw className="h-4 w-4 animate-spin" />
+                  <span>Kutilmoqda...</span>
+                </>
+              ) : cameraStatus === 'prompt' ? (
+                <>
+                  <Camera className="h-4 w-4" />
+                  <span>Ruxsat so'rash va yoqish</span>
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="h-4 w-4" />
+                  <span>Qayta so'rash</span>
+                </>
+              )}
             </button>
             <button
               type="button"
@@ -584,11 +694,16 @@ export function RealCameraArena({
                 stopCamera();
                 onLeave();
               }}
-              className="rounded-xl border border-white/15 px-4 py-3 text-sm font-medium text-slate-200 cursor-pointer"
+              className="h-12 w-full sm:w-auto rounded-2xl border border-white/15 px-5 text-sm font-medium text-slate-200 hover:bg-white/5 cursor-pointer"
             >
               Chiqish
             </button>
           </div>
+          {permissionDenied && (
+            <p className="mt-4 max-w-xs text-xs text-slate-500">
+              Agar ruxsat oynasi chiqmasa: brauzer manzil satridagi qulf belgisidan Kamera ruxsatini yoqing yoki sahifani Chrome/Safari'da oching.
+            </p>
+          )}
         </div>
       )}
 
