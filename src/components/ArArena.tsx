@@ -1,4 +1,5 @@
-import { Camera, CameraOff, Crosshair, Pause, Play, Shield, Snowflake, Sparkles, Volume2, VolumeX, Zap } from 'lucide-react';
+import { Camera, CameraOff, Crosshair, Maximize2, Minimize2, Pause, Play, Shield, Snowflake, Sparkles, Volume2, VolumeX, Zap } from 'lucide-react';
+import { useFullscreen } from '../game/fullscreen';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { soundEngine } from '../game/audio';
 import {
@@ -144,6 +145,7 @@ export function ArArena({
   const backdropDivRef = useRef<HTMLDivElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const droneImgRef = useRef<HTMLImageElement | null>(null);
+  const { isFullscreen, supported: fsSupported, toggle: toggleFullscreen } = useFullscreen();
 
   const [hud, setHud] = useState<HudSnapshot>({
     hp: 100,
@@ -1575,6 +1577,21 @@ export function ArArena({
               </>
             )}
           </button>
+
+          {fsSupported && (
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              title={isFullscreen ? "To'liq ekrandan chiqish" : "To'liq ekran"}
+              className={`flex h-10 w-10 items-center justify-center rounded-lg border backdrop-blur-md cursor-pointer ${
+                isFullscreen
+                  ? 'border-sky-400/70 bg-sky-400/20 text-sky-300'
+                  : 'border-white/15 bg-slate-950/80 text-slate-200 hover:bg-slate-800/90'
+              }`}
+            >
+              {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+            </button>
+          )}
 
           <button
             type="button"

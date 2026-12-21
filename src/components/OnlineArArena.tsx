@@ -1,4 +1,5 @@
-import { Camera, CameraOff, Crosshair, LogOut, Shield, Snowflake, Sparkles, Volume2, VolumeX, Zap } from 'lucide-react';
+import { Camera, CameraOff, Crosshair, LogOut, Maximize2, Minimize2, Shield, Snowflake, Sparkles, Volume2, VolumeX, Zap } from 'lucide-react';
+import { useFullscreen } from '../game/fullscreen';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { soundEngine } from '../game/audio';
 import {
@@ -78,6 +79,7 @@ export function OnlineArArena({
   const [cameraErrorMsg, setCameraErrorMsg] = useState<string | null>(null);
   const [flashOverlayKey, setFlashOverlayKey] = useState(0);
   const [damageOverlayKey, setDamageOverlayKey] = useState(0);
+  const { isFullscreen, supported: fsSupported, toggle: toggleFullscreen } = useFullscreen();
 
   const roomRef = useRef(room);
   roomRef.current = room;
@@ -735,6 +737,20 @@ export function OnlineArArena({
             {activeBackdrop === 'camera' ? <CameraOff className="h-4 w-4" /> : <Camera className="h-4 w-4" />}
             <span className="hidden sm:inline">{activeBackdrop === 'camera' ? 'Arena' : 'Kamera'}</span>
           </button>
+          {fsSupported && (
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              title={isFullscreen ? "To'liq ekrandan chiqish" : "To'liq ekran"}
+              className={`flex h-10 w-10 items-center justify-center rounded-lg border backdrop-blur-md cursor-pointer ${
+                isFullscreen
+                  ? 'border-sky-400/70 bg-sky-400/20 text-sky-300'
+                  : 'border-white/15 bg-slate-950/80 text-slate-200 hover:bg-slate-800'
+              }`}
+            >
+              {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+            </button>
+          )}
           <button
             type="button"
             onClick={onToggleSound}

@@ -1,4 +1,4 @@
-import { Crosshair, Package, Trophy, Users, Zap } from 'lucide-react';
+import { Camera, Crosshair, Package, Trophy, Zap } from 'lucide-react';
 import type { AppTab } from '../game/types';
 
 interface BottomNavProps {
@@ -8,11 +8,11 @@ interface BottomNavProps {
 }
 
 const ITEMS: { id: AppTab; label: string; Icon: typeof Crosshair }[] = [
-  { id: 'arena', label: 'Arena', Icon: Crosshair },
+  { id: 'arena', label: 'Asosiy', Icon: Crosshair },
+  { id: 'room', label: 'Kamera', Icon: Camera },
   { id: 'arsenal', label: 'Qurollar', Icon: Zap },
   { id: 'crates', label: 'Sandiq', Icon: Package },
   { id: 'leaderboard', label: 'Reyting', Icon: Trophy },
-  { id: 'room', label: 'Onlayn', Icon: Users },
 ];
 
 export function BottomNav({ activeTab, onSelectTab, crateCount }: BottomNavProps) {

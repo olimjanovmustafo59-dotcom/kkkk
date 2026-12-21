@@ -13,6 +13,8 @@
     color: #f1f5f9;
     font-family: var(--font-sans);
     overflow-x: hidden;
+    overscroll-behavior-y: none;
+    min-height: 100dvh;
   }
 
   h1,

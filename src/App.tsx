@@ -1,4 +1,5 @@
-import { Camera, Crosshair, Play, Shield, Users, Zap } from 'lucide-react';
+import { Camera, ChevronRight, Package, Play, Trophy, Users, Zap } from 'lucide-react';
+import { requestAppFullscreen } from './game/fullscreen';
 import { useCallback, useEffect, useState } from 'react';
 import { ArArena } from './components/ArArena';
 import { ArsenalView } from './components/ArsenalView';
@@ -21,15 +22,12 @@ import {
 import {
   DAILY_REWARDS_SCHEDULE,
   DEFAULT_RIVAL_NAMES,
-  DIFFICULTY_META,
   GAME_ASSETS,
   GADGETS,
-  MODE_META,
   WEAPONS,
   generateRoomCode,
   getEffectiveWeaponStats,
   getRankTitle,
-  getXpForNextLevel,
 } from './game/config';
 import {
   applyXpGain,
@@ -40,7 +38,6 @@ import {
 } from './game/storage';
 import type {
   AppTab,
-  ArenaBackdrop,
   CrateRarity,
   CrateReward,
   GadgetId,
@@ -65,12 +62,13 @@ export default function App() {
   const [onlineConnected, setOnlineConnected] = useState(false);
   const [onlineError, setOnlineError] = useState<string | null>(null);
   const [inOnlineMatch, setInOnlineMatch] = useState(false);
+  const [quickJoinCode, setQuickJoinCode] = useState('');
 
   const [matchConfig, setMatchConfig] = useState<MatchConfig>(() => ({
     mode: 'solo',
     durationSec: 90,
     difficulty: 'normal',
-    backdrop: 'indoor',
+    backdrop: 'camera',
     roomCode: generateRoomCode(),
     customRivals: [...DEFAULT_RIVAL_NAMES],
   }));
@@ -412,259 +410,226 @@ export default function App() {
   }
 
   const totalCrates = Object.values(profile.crates).reduce((a, b) => a + b, 0);
-  const xpNeeded = getXpForNextLevel(profile.level);
   const activeWeapon = WEAPONS[profile.selectedWeapon];
 
+  const openRealCameraRoom = useCallback(() => {
+    setRoomMode('online');
+    setActiveTab('room');
+  }, []);
+
+  const handleInstantCreateCameraRoom = useCallback(() => {
+    void requestAppFullscreen();
+    setOnlineError(null);
+    setRoomMode('online');
+    setActiveTab('room');
+    onlineClient.createRoom({
+      name: profile.callsign,
+      mode: 'ar-live',
+      difficulty: 'normal',
+      durationSec: 180,
+      fillBots: false,
+      isPublic: true,
+      weapon: profile.selectedWeapon,
+      weaponLevel: profile.weaponLevels[profile.selectedWeapon] ?? 1,
+      visorColor: profile.visorColor,
+    });
+  }, [profile]);
+
+  const handleQuickJoinRoom = useCallback(() => {
+    const code = quickJoinCode.trim().toUpperCase();
+    if (!code) {
+      openRealCameraRoom();
+      return;
+    }
+    setOnlineError(null);
+    setRoomMode('online');
+    setActiveTab('room');
+    onlineClient.joinRoom({
+      code,
+      name: profile.callsign,
+      weapon: profile.selectedWeapon,
+      weaponLevel: profile.weaponLevels[profile.selectedWeapon] ?? 1,
+      visorColor: profile.visorColor,
+    });
+  }, [openRealCameraRoom, profile, quickJoinCode]);
+
   return (
-    <div className="min-h-screen bg-[#0B1219] text-slate-100 flex flex-col">
+    <div className="min-h-[100dvh] bg-[#0B1219] text-slate-100 flex flex-col">
       <TopBar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
-        onQuickPlay={() => startMatch()}
+        onQuickPlay={handleInstantCreateCameraRoom}
       />
 
-      <main className="flex-1 pb-20 md:pb-0">
+      <main className="flex-1 pb-24 md:pb-10">
         {activeTab === 'arena' && (
-          <div className="mx-auto max-w-[1280px] px-4 py-6 sm:py-8 sm:px-6 lg:px-8 space-y-8 sm:space-y-10">
-            {/* Hero 2-column balanced split */}
-            <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-              {/* Left: Primary Headline, Mode Selector & Launch Action */}
-              <div className="lg:col-span-5 flex flex-col justify-between rounded-2xl border border-white/10 bg-[#101923] p-6 sm:p-8">
-                <div>
-                  <p className="text-xs font-medium text-sky-300">
-                    {profile.callsign} · {getRankTitle(profile.level)} (LVL {profile.level}) · {profile.coins} tanga
-                  </p>
-                  <h1 className="mt-3 font-display text-4xl sm:text-5xl font-extrabold leading-[1.05] text-white text-balance">
-                    Haqiqiy laser tag jangi sizning kamerangizda
-                  </h1>
-                  <p className="mt-3 text-sm sm:text-base leading-relaxed text-slate-400">
-                    Dron to'lqinlariga, FFA raqiblariga yoki 3v3 jamoaga qarshi AR kamera yoxud
-                    simulyatsiya arenasida jang qiling.
-                  </p>
+          <div className="mx-auto max-w-[1120px] px-4 py-4 sm:py-8 sm:px-6 space-y-5">
+            {/* Compact App Profile Line */}
+            <div className="flex items-center justify-between gap-3 px-0.5">
+              <div className="min-w-0">
+                <p className="text-base font-bold text-white truncate">{profile.callsign}</p>
+                <p className="text-xs text-slate-400 tabular-nums">
+                  {getRankTitle(profile.level)} · LVL {profile.level}
+                </p>
+              </div>
+              <p className="text-sm font-mono font-bold text-amber-300 tabular-nums shrink-0">
+                {profile.coins} tanga
+              </p>
+            </div>
 
-                  {/* Mode selector buttons */}
-                  <div className="mt-6">
-                    <p className="text-xs font-medium text-slate-400">Rejimni tanlang</p>
-                    <div className="mt-2 grid grid-cols-3 gap-1.5 rounded-lg bg-slate-950 p-1 border border-white/10">
-                      {(['solo', 'ffa', 'team'] as GameMode[]).map((mode) => (
-                        <button
-                          key={mode}
-                          type="button"
-                          onClick={() => setMatchConfig((prev) => ({ ...prev, mode }))}
-                          className={`rounded-md py-2 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                            matchConfig.mode === mode
-                              ? 'bg-sky-400 text-slate-950'
-                              : 'text-slate-300 hover:text-white'
-                          }`}
-                        >
-                          {MODE_META[mode].shortName}
-                        </button>
-                      ))}
-                    </div>
+            {/* Clean App Home Grid (stacks single-column on phone, 2-col on desktop) */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+              {/* Primary Visual Launch Card */}
+              <div className="lg:col-span-7 flex flex-col justify-between gap-4">
+                <button
+                  type="button"
+                  onClick={handleInstantCreateCameraRoom}
+                  className="group relative aspect-[16/10] sm:aspect-[16/9] w-full overflow-hidden rounded-3xl bg-slate-950 text-left cursor-pointer"
+                >
+                  <img
+                    src={GAME_ASSETS.heroShowcase}
+                    alt="Kamera jangi"
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 bg-gradient-to-t from-slate-950/92 via-slate-950/35 to-transparent"
+                  />
+                  <div className="absolute inset-x-0 bottom-0 p-5 sm:p-7">
+                    <h1 className="font-display text-3xl sm:text-5xl font-extrabold text-white leading-tight">
+                      Kamera jangi
+                    </h1>
+                    <p className="mt-1 text-sm text-slate-300">
+                      Raqib ko'ringuncha otish qulflanadi
+                    </p>
                   </div>
+                </button>
 
-                  {/* Arena backdrop selector */}
-                  <div className="mt-4">
-                    <p className="text-xs font-medium text-slate-400">Arena ko'rinishi</p>
-                    <div className="mt-2 grid grid-cols-3 gap-1.5 rounded-lg bg-slate-950 p-1 border border-white/10">
-                      {(
-                        [
-                          { id: 'indoor', label: 'Ichki arena' },
-                          { id: 'courtyard', label: 'Hovli' },
-                          { id: 'camera', label: 'AR Kamera' },
-                        ] as { id: ArenaBackdrop; label: string }[]
-                      ).map((b) => (
-                        <button
-                          key={b.id}
-                          type="button"
-                          onClick={() => setMatchConfig((prev) => ({ ...prev, backdrop: b.id }))}
-                          className={`rounded-md py-2 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                            matchConfig.backdrop === b.id
-                              ? 'bg-white/15 text-white'
-                              : 'text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          {b.label}
-                        </button>
-                      ))}
+                {/* Primary Thumb-Zone CTA + Instant Code Join */}
+                <div className="space-y-3">
+                  <button
+                    type="button"
+                    onClick={handleInstantCreateCameraRoom}
+                    className="flex h-14 w-full items-center justify-center gap-2.5 rounded-2xl bg-sky-400 px-6 text-base font-bold text-slate-950 shadow-lg shadow-sky-400/15 hover:bg-sky-300 active:scale-[0.98] transition-all cursor-pointer"
+                  >
+                    <Camera className="h-5 w-5" />
+                    <span>Xona yaratish</span>
+                  </button>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleQuickJoinRoom();
+                    }}
+                    className="flex gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={quickJoinCode}
+                      onChange={(e) => setQuickJoinCode(e.target.value.toUpperCase())}
+                      placeholder="Kod: LW-XXXX"
+                      maxLength={8}
+                      aria-label="Xona kodi"
+                      className="h-12 flex-1 rounded-2xl border border-white/10 bg-[#101923] px-4 font-mono text-sm font-bold text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      className="h-12 rounded-2xl bg-white/10 px-6 text-sm font-semibold text-white hover:bg-white/15 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      Kirish
+                    </button>
+                  </form>
+                </div>
+              </div>
+
+              {/* Right Column: Compact App Summary Tiles + Simple Tap List */}
+              <div className="lg:col-span-5 flex flex-col gap-4">
+                {/* 2-up quick stats */}
+                <div className="grid grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('crates')}
+                    className="flex flex-col justify-between rounded-2xl bg-[#101923] p-4 min-h-[100px] text-left hover:bg-[#15212E] active:scale-[0.98] transition-all cursor-pointer"
+                  >
+                    <Package className="h-5 w-5 text-amber-400" />
+                    <div className="mt-3">
+                      <p className="font-display text-2xl font-bold text-white tabular-nums leading-none">
+                        {totalCrates}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-400">Sandiqlar</p>
                     </div>
-                  </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('leaderboard')}
+                    className="flex flex-col justify-between rounded-2xl bg-[#101923] p-4 min-h-[100px] text-left hover:bg-[#15212E] active:scale-[0.98] transition-all cursor-pointer"
+                  >
+                    <Trophy className="h-5 w-5 text-emerald-400" />
+                    <div className="mt-3">
+                      <p className="font-display text-2xl font-bold text-white tabular-nums leading-none">
+                        {profile.bestScore}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-400">Eng yaxshi ball</p>
+                    </div>
+                  </button>
                 </div>
 
-                <div className="mt-7 flex flex-wrap items-center gap-3">
+                {/* Simple Native App Tap Rows */}
+                <div className="overflow-hidden rounded-2xl bg-[#101923] divide-y divide-white/8">
+                  <button
+                    type="button"
+                    onClick={openRealCameraRoom}
+                    className="flex min-h-[64px] w-full items-center gap-3.5 px-4 text-left hover:bg-white/5 active:bg-white/8 transition-colors cursor-pointer"
+                  >
+                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-400/15 text-sky-300 shrink-0">
+                      <Users className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold text-white">Faol xonalar</p>
+                      <p className="text-xs text-slate-400 truncate">Do'stlar bilan ulanish</p>
+                    </div>
+                    <ChevronRight className="h-4 w-4 text-slate-500 shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('arsenal')}
+                    className="flex min-h-[64px] w-full items-center gap-3.5 px-4 text-left hover:bg-white/5 active:bg-white/8 transition-colors cursor-pointer"
+                  >
+                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-400/15 text-amber-300 shrink-0">
+                      <Zap className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold text-white">Qurollar</p>
+                      <p className="text-xs text-slate-400 truncate tabular-nums">
+                        {activeWeapon.name} · {profile.weaponLevels[profile.selectedWeapon]}-daraja
+                      </p>
+                    </div>
+                    <ChevronRight className="h-4 w-4 text-slate-500 shrink-0" />
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => {
-                      setRoomMode('online');
-                      setActiveTab('room');
+                      void requestAppFullscreen();
+                      startMatch();
                     }}
-                    className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-sky-400 px-5 py-3 text-base font-bold text-slate-950 hover:bg-sky-300 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                    className="flex min-h-[64px] w-full items-center gap-3.5 px-4 text-left hover:bg-white/5 active:bg-white/8 transition-colors cursor-pointer"
                   >
-                    <Camera className="h-5 w-5" />
-                    <span>Kamera jangi (Onlayn)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => startMatch()}
-                    className="flex items-center justify-center gap-1.5 rounded-xl border border-white/15 px-4 py-3 text-sm font-semibold text-slate-200 hover:bg-white/10 transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <Play className="h-4 w-4" />
-                    <span>Botlar</span>
+                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/8 text-slate-300 shrink-0">
+                      <Play className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold text-white">Oflayn mashq</p>
+                      <p className="text-xs text-slate-400 truncate">Botlar bilan yolg'iz sinash</p>
+                    </div>
+                    <ChevronRight className="h-4 w-4 text-slate-500 shrink-0" />
                   </button>
                 </div>
               </div>
-
-              {/* Right: Clean high-resolution optical viewport visual */}
-              <div className="lg:col-span-7 relative min-h-[300px] lg:min-h-[440px] rounded-xl overflow-hidden border border-white/10 bg-slate-950">
-                <img
-                  src={
-                    matchConfig.backdrop === 'courtyard'
-                      ? GAME_ASSETS.arenaCourtyard
-                      : matchConfig.backdrop === 'indoor'
-                      ? GAME_ASSETS.arenaIndoor
-                      : GAME_ASSETS.heroShowcase
-                  }
-                  alt="Light Wars AR arenasi ko'rinishi"
-                  referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover"
-                />
-                <div
-                  aria-hidden="true"
-                  className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/20 to-transparent"
-                />
-                <div className="absolute inset-x-0 bottom-0 p-6 sm:p-8 flex flex-wrap items-end justify-between gap-4">
-                  <div>
-                    <p className="text-xs font-medium text-sky-300">
-                      {MODE_META[matchConfig.mode].playersLabel} ·{' '}
-                      {DIFFICULTY_META[matchConfig.difficulty].name}
-                    </p>
-                    <h2 className="mt-1 font-display text-3xl sm:text-4xl font-extrabold text-white">
-                      {MODE_META[matchConfig.mode].name}
-                    </h2>
-                    <p className="mt-1 max-w-md text-sm text-slate-300">
-                      {MODE_META[matchConfig.mode].description}
-                    </p>
-                  </div>
-                  <div className="text-right text-xs text-slate-300">
-                    <p>Faol qurol</p>
-                    <p className="font-display text-xl font-bold text-white">
-                      {activeWeapon.name} · {profile.weaponLevels[profile.selectedWeapon]}-daraja
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            {/* 4-column status strip below the split */}
-            <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-              <button
-                type="button"
-                onClick={() => setActiveTab('arsenal')}
-                className="rounded-xl border border-white/10 bg-[#101923] p-5 text-left hover:border-sky-400/50 transition-colors cursor-pointer"
-              >
-                <Zap className="h-5 w-5 text-sky-400" />
-                <p className="mt-3 font-display text-2xl font-bold text-white">
-                  {activeWeapon.name}
-                </p>
-                <p className="mt-0.5 text-xs text-slate-400 tabular-nums">
-                  Daraja {profile.weaponLevels[profile.selectedWeapon]}/6 · Qurollar
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('crates')}
-                className="rounded-xl border border-white/10 bg-[#101923] p-5 text-left hover:border-amber-400/50 transition-colors cursor-pointer"
-              >
-                <Shield className="h-5 w-5 text-amber-400" />
-                <p className="mt-3 font-display text-2xl font-bold text-white tabular-nums">
-                  {totalCrates} ta sandiq
-                </p>
-                <p className="mt-0.5 text-xs text-slate-400">
-                  Kunlik bonus va mukofotlar
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('leaderboard')}
-                className="rounded-xl border border-white/10 bg-[#101923] p-5 text-left hover:border-emerald-400/50 transition-colors cursor-pointer"
-              >
-                <Crosshair className="h-5 w-5 text-emerald-400" />
-                <p className="mt-3 font-display text-2xl font-bold text-white tabular-nums">
-                  {profile.bestScore} ball
-                </p>
-                <p className="mt-0.5 text-xs text-slate-400 tabular-nums">
-                  {profile.xp}/{xpNeeded} XP · Reyting
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setRoomMode('online');
-                  setActiveTab('room');
-                }}
-                className="rounded-xl border border-white/10 bg-[#101923] p-5 text-left hover:border-sky-400/50 transition-colors cursor-pointer"
-              >
-                <Users className="h-5 w-5 text-sky-400" />
-                <p className="mt-3 font-display text-2xl font-bold text-white">
-                  Onlayn party
-                </p>
-                <p className="mt-0.5 text-xs text-slate-400">
-                  Do'stlar va botlar bilan jonli xona
-                </p>
-              </button>
-            </section>
-
-            {/* Quick Mode Launch Cards */}
-            <section className="space-y-4">
-              <div className="flex items-end justify-between gap-4">
-                <h2 className="font-display text-3xl font-extrabold text-white">
-                  O'yin rejimlari
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMatchConfig((prev) => ({ ...prev, backdrop: 'camera' }));
-                    startMatch();
-                  }}
-                  className="flex items-center gap-1.5 text-sm font-semibold text-sky-300 hover:text-sky-200 cursor-pointer whitespace-nowrap"
-                >
-                  <Camera className="h-4 w-4" />
-                  <span>Kamera bilan boshlash</span>
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-                {(['solo', 'ffa', 'team'] as GameMode[]).map((mode) => {
-                  const meta = MODE_META[mode];
-                  return (
-                    <article
-                      key={mode}
-                      className="flex flex-col justify-between rounded-xl border border-white/10 bg-[#101923] p-6 hover:border-white/25 transition-colors"
-                    >
-                      <div>
-                        <p className="text-xs text-sky-300">{meta.playersLabel}</p>
-                        <h3 className="mt-1.5 font-display text-2xl font-bold text-white">
-                          {meta.name}
-                        </h3>
-                        <p className="mt-2 text-sm leading-relaxed text-slate-400">
-                          {meta.description}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => startMatch(mode)}
-                        className="mt-5 w-full rounded-md border border-white/15 py-2.5 text-sm font-semibold text-white hover:border-sky-400/60 hover:bg-sky-400/10 transition-colors cursor-pointer"
-                      >
-                        O'ynash
-                      </button>
-                    </article>
-                  );
-                })}
-              </div>
-            </section>
+            </div>
           </div>
         )}
 
@@ -729,10 +694,6 @@ export default function App() {
             </div>
           ))}
       </main>
-
-      <footer className="hidden md:block border-t border-white/10 py-6 text-center text-xs text-slate-500">
-        Light Wars AR · Taktik Laser Tag Party · Global reyting va jonli onlayn xonalar
-      </footer>
 
       <BottomNav
         activeTab={activeTab}

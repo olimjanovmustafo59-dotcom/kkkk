@@ -31,6 +31,7 @@ import {
   type VisionLockResult,
 } from '../game/cameraVision';
 import { GADGETS, VISOR_THEMES, WEAPON_LIST, getEffectiveWeaponStats } from '../game/config';
+import { useFullscreen } from '../game/fullscreen';
 import { onlineClient, type CameraHitEvent, type OnlineRoomState } from '../game/onlineClient';
 import type { GadgetId, PlayerProfile, WeaponId } from '../game/types';
 import { BlasterOverlay } from './BlasterOverlay';
@@ -87,7 +88,7 @@ export function RealCameraArena({
   const [stealthMode, setStealthMode] = useState(false);
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const { isFullscreen, supported: fsSupported, toggle: toggleFullscreen } = useFullscreen();
   const [zoom, setZoom] = useState<1 | 1.5 | 2>(1);
   // Enabled by default so budget, noisy, or slightly blurry phone cameras lock accurately right away
   const [blurryMode, setBlurryMode] = useState(true);
@@ -295,40 +296,7 @@ export function RealCameraArena({
     };
   }, []);
 
-  // Track fullscreen state (supports standard & Safari webkit fullscreen)
-  useEffect(() => {
-    const syncFs = () => {
-      const doc = document as Document & { webkitFullscreenElement?: Element | null };
-      setIsFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
-    };
-    document.addEventListener('fullscreenchange', syncFs);
-    document.addEventListener('webkitfullscreenchange', syncFs);
-    return () => {
-      document.removeEventListener('fullscreenchange', syncFs);
-      document.removeEventListener('webkitfullscreenchange', syncFs);
-    };
-  }, []);
-
-  const toggleFullscreen = useCallback(async () => {
-    const doc = document as Document & {
-      webkitFullscreenElement?: Element | null;
-      webkitExitFullscreen?: () => Promise<void>;
-    };
-    const el = document.documentElement as HTMLElement & {
-      webkitRequestFullscreen?: () => Promise<void>;
-    };
-    try {
-      if (document.fullscreenElement || doc.webkitFullscreenElement) {
-        if (document.exitFullscreen) await document.exitFullscreen();
-        else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
-      } else {
-        if (el.requestFullscreen) await el.requestFullscreen();
-        else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
-      }
-    } catch {
-      // Fullscreen rejected by browser (e.g. iOS Safari without PWA)
-    }
-  }, []);
+  // Fullscreen handled by shared useFullscreen() hook
 
   // Real-time computer vision loop sampling live camera crosshair & doorway spotter
   useEffect(() => {
@@ -907,18 +875,23 @@ export function RealCameraArena({
 
         {/* Right: Fullscreen, Stealth Ambush, Torch, Calibrate, My Marker, Sound, Leave */}
         <div className="pointer-events-auto flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={toggleFullscreen}
-            title={isFullscreen ? "To'liq ekrandan chiqish" : "To'liq ekran"}
-            className={`flex h-10 w-10 items-center justify-center rounded-xl border backdrop-blur-md cursor-pointer ${
-              isFullscreen
-                ? 'border-sky-400/70 bg-sky-400/20 text-sky-300'
-                : 'border-white/15 bg-slate-950/82 text-slate-200'
-            }`}
-          >
-            {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-          </button>
+          {fsSupported && (
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              title={isFullscreen ? "To'liq ekrandan chiqish" : "To'liq ekran"}
+              className={`flex h-10 items-center gap-1 rounded-xl border px-2.5 backdrop-blur-md cursor-pointer ${
+                isFullscreen
+                  ? 'border-sky-400/70 bg-sky-400/20 text-sky-300'
+                  : 'border-white/15 bg-slate-950/82 text-slate-100'
+              }`}
+            >
+              {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+              <span className="hidden md:inline text-xs font-semibold">
+                {isFullscreen ? 'Kichik' : "To'liq"}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
